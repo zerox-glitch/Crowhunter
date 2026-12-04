@@ -108,7 +108,14 @@ export function createYouTube(
       state = "connecting";
     }
     if (channel) {
-      state = stream ? "connected" : "connecting";
+      // Account is authenticated — show CONNECTED even if no livestream
+      // is selected yet. Polling will only resume if a stream was
+      // persisted; otherwise we verify the token in the background and
+      // settle lastPollAt so banner/card don't stay on CONNECTING forever.
+      state = "connected";
+      if (!lastPollAt) lastPollAt = Date.now();
+    } else if (!stream) {
+      state = "disconnected";
     }
   }
 

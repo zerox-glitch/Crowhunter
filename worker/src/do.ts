@@ -69,7 +69,20 @@ export class CrowHunterDurableObject implements DurableObject {
         await this.scheduleAlarm("highWaterDecay", 60_000);
         this.db.addActivity("info", `Restored YouTube session across deploy: ${yt.channel?.title ?? "YouTube"} → ${yt.stream.title}`);
       } else if (yt.channel) {
+        // No livestream selected — still verify OAuth and settle banner/card
+        // from CONNECTING → CONNECTED so we don't hang forever with
+        // lastPollAt:null. Polling itself requires a stream, so we just
+        // verify the account and update lastPollAt.
         this.db.addActivity("info", `Restored YouTube account ${yt.channel.title} (no livestream selected yet)`);
+        // Background verification — don't block DO init, but update state
+        // so /api/state returns connected:true with a fresh lastPollAt.
+        this.youtube.verify().then(() => {
+          this.broadcast({ type: "state", state: this.getState() });
+        }).catch((e) => {
+          // Token may be expired — verify() already sets state/error
+          try { this.db.addActivity("warn", `Restore verify failed: ${e instanceof Error ? e.message : String(e)}`); } catch {}
+          this.broadcast({ type: "state", state: this.getState() });
+        });
       }
       const tt = this.tiktok.getStatus();
       if (tt.username && tt.state !== "disconnected") {
