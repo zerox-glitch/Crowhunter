@@ -323,6 +323,35 @@ A small integration test can be run against a live local server with a WebSocket
 
 ---
 
+## Cloudflare deployment (Pages + Worker + Durable Object)
+
+The `/worker` build packages the same overlay/dashboard SPA for Cloudflare's edge.
+
+**Architecture:** Cloudflare Pages serves `client/dist` as static assets with SPA fallback. A single `CrowHunterDurableObject` (`crow-hunter`) bound as `CROW_HUNTER_DO` owns all state: DO SQLite (`ctx.storage.sql`) replaces `node:sqlite`, Hibernation WebSockets (`ctx.acceptWebSocket`/`webSocketMessage`/`webSocketClose`) preserve the `hello`/`event:complete`/`crow:eliminated`/`completedKills` contract on `wss://<host>/ws` so `client/src/lib/useRealtime.ts` stays unchanged (same-origin `wss://${location.host}/ws`), and a DO alarm chain replaces `setInterval` polling. YouTube chat uses `fetch` to `liveChatMessages.list` with the API's `pollingIntervalMillis` bounded 3–30 s; video stats every ~30 s and channel stats ~60 s, with 5-minute capped exponential backoff, baseline-on-first-select, and `pageToken` persisted per-broadcast so reconnects do not replay. Logos store in R2 (`crow-hunter-logos`) with DO-storage fallback; OAuth tokens are sealed with WebCrypto AES-GCM (`TOKEN_ENCRYPTION_KEY`) staying `plain:`/`enc:v1:` compatible.
+
+```bash
+# 1. Build the SPA (same output Pages will serve)
+npm run build
+
+# 2. Configure Worker (worker/wrangler.toml already points assets at ../client/dist)
+cd worker
+npm install
+
+# 3. Set secrets (never commit these)
+npx wrangler secret put GOOGLE_CLIENT_ID
+npx wrangler secret put GOOGLE_CLIENT_SECRET
+npx wrangler secret put GOOGLE_REDIRECT_URI   # e.g. https://crow-hunter.example.workers.dev/api/auth/callback
+npx wrangler secret put ADMIN_TOKEN
+npx wrangler secret put TOKEN_ENCRYPTION_KEY # `openssl rand -base64 32`
+# Optional: npx wrangler secret put APP_BASE_URL  # public Worker URL
+# Optional: npx wrangler secret put FRONTEND_BASE_URL
+
+# 4. Dry-run / deploy
+npx wrangler deploy --dry-run
+npx wrangler deploy
+```
+
+Required vars/secrets: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, `ADMIN_TOKEN`, `APP_MODE=production` (in `wrangler.toml`). Create the R2 bucket once: `npx wrangler r2 bucket create crow-hunter-logos`. Validate after deploy: `GET /api/health` → 200, `/dashboard` and `/overlay` load, `POST /api/test/subscriber` yields 3 kills then `POST /api/test/like` yields 1 with the same `Idempotency-Key` deduplicated, WebSocket reconnect resumes with correct `completedKills`, and selecting/deselecting a stream starts/stops alarms (no `googleapis`/`node:sqlite`/`multer` disk in the bundle; `wrangler deploy --dry-run` must show Durable Object + R2 + Assets).
 ## Production checklist
 
 - [ ] `NODE_ENV=production`

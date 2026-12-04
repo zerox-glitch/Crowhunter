@@ -1,0 +1,41 @@
+name = "crow-hunter"
+main = "src/index.ts"
+compatibility_date = "2024-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+# ── Static frontend (Vite build) ──────────────────────────────────────
+# Served from the same origin as /api and /ws so the client's
+# `new WebSocket(`${protocol}://${location.host}/ws`)` keeps working.
+[assets]
+directory = "../client/dist"
+not_found_handling = "single-page-application"
+
+# ── Durable Object: single channel = single object ──────────────────────
+# One object named "crow-hunter" holds queue, settings, OAuth tokens,
+# baselines, pageTokens, stats — replaces Express + ws + setInterval.
+[[durable_objects.bindings]]
+name = "CROW_HUNTER_DO"
+class_name = "CrowHunterDurableObject"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["CrowHunterDurableObject"]
+
+# ── Logo storage ─────────────────────────────────────────────────────────
+# Multer disk storage cannot work on Workers. Logos go to R2 (or fallback
+# to DO blob storage if the binding is missing in local dev).
+[[r2_buckets]]
+binding = "LOGO_BUCKET"
+bucket_name = "crow-hunter-logos"
+
+# ── Vars (non-secret) ───────────────────────────────────────────────────
+[vars]
+APP_MODE = "production"
+ALLOW_TEST_EVENTS = "false"
+# GOOGLE_REDIRECT_URI must be added exactly in Google Cloud Console:
+#   https://<worker-domain>/api/auth/callback
+# Secrets below are set via `wrangler secret put` (never committed):
+#   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, TOKEN_ENCRYPTION_KEY, ADMIN_TOKEN
+
+[observability]
+enabled = true
