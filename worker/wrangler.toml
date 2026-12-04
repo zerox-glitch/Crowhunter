@@ -10,7 +10,6 @@ compatibility_flags = ["nodejs_compat"]
 directory = "../client/dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
-run_worker_first = true
 
 # ── Durable Object: single channel = single object ──────────────────────
 # One object named "crow-hunter" holds queue, settings, OAuth tokens,
