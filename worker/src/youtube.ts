@@ -19,7 +19,7 @@ interface BroadcastListItem extends StreamInfo {
   privacyStatus: string;
 }
 
-type AlarmKind = "chat" | "stats";
+type AlarmKind = "chat" | "stats" | "highWaterDecay" | "tiktokReconnect" | "pump" | "renderTimeout";
 
 export function errorMessage(error: unknown): string {
   if (error instanceof Error) {
@@ -280,38 +280,50 @@ export function createYouTube(
 
     if (currentLikes !== prevLikes) {
       db.setLikeCount(currentLikes);
-      if (currentLikes !== null && prevLikes !== null && currentLikes > prevLikes) {
-        const count = currentLikes - prevLikes;
-        opts.enqueue({
-          id: `yt:likes:${stream.videoId}:${generation}`,
-          type: "like",
-          actorName: null,
-          actorImage: null,
-          count,
-          source: "youtube-like-count",
-          simulated: false,
-          message: `Public like count increased by ${count}. YouTube does not identify individual likers.`,
-          createdAt: Date.now(),
-        });
+      const hwLike = db.getHighWater("like");
+      if (hwLike.value === null) {
+        db.setHighWater("like", currentLikes);
+      } else if (currentLikes !== null && currentLikes > (hwLike.value ?? -1)) {
+        const delta = currentLikes - (hwLike.value ?? currentLikes);
+        if (delta > 0) {
+          opts.enqueue({
+            id: `yt:likes:${stream.videoId}:${generation}`,
+            type: "like",
+            actorName: null,
+            actorImage: null,
+            count: delta,
+            source: "youtube-like-count",
+            simulated: false,
+            message: `Public like count increased by ${delta} (high-water ${hwLike.value} → ${currentLikes}). YouTube does not identify individual likers.`,
+            createdAt: Date.now(),
+          });
+          db.setHighWater("like", currentLikes);
+        }
       }
       streamState.likeCount = currentLikes;
       changed = true;
     }
     if (currentSubs !== prevSubs) {
       db.setSubscriberCount(currentSubs);
-      if (currentSubs !== null && prevSubs !== null && currentSubs > prevSubs) {
-        const count = currentSubs - prevSubs;
-        opts.enqueue({
-          id: `yt:subscribers:${channel?.id ?? "channel"}:${generation}`,
-          type: "subscriber",
-          actorName: null,
-          actorImage: null,
-          count,
-          source: "youtube-subscriber-count",
-          simulated: false,
-          message: "Subscriber count increased. YouTube does not expose the subscriber's identity through this API.",
-          createdAt: Date.now(),
-        });
+      const hwSub = db.getHighWater("sub");
+      if (hwSub.value === null) {
+        db.setHighWater("sub", currentSubs);
+      } else if (currentSubs !== null && currentSubs > (hwSub.value ?? -1)) {
+        const delta = currentSubs - (hwSub.value ?? currentSubs);
+        if (delta > 0) {
+          opts.enqueue({
+            id: `yt:subscribers:${channel?.id ?? "channel"}:${generation}`,
+            type: "subscriber",
+            actorName: null,
+            actorImage: null,
+            count: delta,
+            source: "youtube-subscriber-count",
+            simulated: false,
+            message: `Subscriber count increased by ${delta} (high-water ${hwSub.value} → ${currentSubs}). YouTube does not expose the subscriber's identity.`,
+            createdAt: Date.now(),
+          });
+          db.setHighWater("sub", currentSubs);
+        }
       }
       streamState.subscriberCount = currentSubs;
       changed = true;
@@ -360,6 +372,8 @@ export function createYouTube(
     db.setSubscriberCount(currentSubs);
 
     const previous = db.getStreamState(mapped.broadcastId);
+    const hadHighWaterSub = db.getHighWater("sub").value !== null;
+    const hadHighWaterLike = db.getHighWater("like").value !== null;
     streamState = previous ?? {
       broadcastId: mapped.broadcastId,
       videoId: mapped.videoId,
@@ -373,6 +387,15 @@ export function createYouTube(
       streamState.likeCount = currentLikes;
       streamState.subscriberCount = currentSubs;
       streamState.pageToken = null;
+      if (!hadHighWaterSub && currentSubs !== null) {
+        db.setHighWater("sub", currentSubs);
+        opts.addActivity("info", `Baseline subscriber high-water set to ${currentSubs} (no replay of existing subs)`);
+      }
+      if (!hadHighWaterLike && currentLikes !== null) {
+        db.setHighWater("like", currentLikes);
+        opts.addActivity("info", `Baseline like high-water set to ${currentLikes} (no replay)`);
+      }
+      await (opts.scheduleAlarm as (d:number,k:string)=>Promise<void>)(60_000, "highWaterDecay");
     }
     pageToken = streamState.pageToken;
     chatInitialized = Boolean(pageToken);
@@ -482,9 +505,32 @@ export function createYouTube(
       if (!token) throw new Error("No access token");
       const url = `https://www.googleapis.com/youtube/v3/liveBroadcasts?part=id,snippet,status,contentDetails&mine=true&maxResults=50`;
       const res = await fetchWithAuth(url, token);
-      if (!res.ok) throw new Error(`liveBroadcasts.list failed: ${await res.text()}`);
+      if (!res.ok) {
+        const text = await res.text();
+        if (res.status === 403 && /not enabled|insufficient.*permission|accessNotConfigured/i.test(text)) {
+          opts.addActivity("warn", `YouTube live streaming not enabled for this account — live discovery unavailable, but subscriber/like triggers still work. Details: ${text.slice(0, 200)}`);
+          return [];
+        }
+        throw new Error(`liveBroadcasts.list failed: ${text}`);
+      }
       const data = (await res.json()) as { items?: Array<YouTubeBroadcast> };
       return (data.items ?? []).map(mapBroadcast);
+    },
+
+    async verify(): Promise<ConnectionStatus> {
+      if (!channel) throw new Error("Connect a YouTube account first");
+      try {
+        await doRefreshChannel();
+        state = "connected";
+        lastError = null;
+        lastPollAt = Date.now();
+        opts.addActivity("info", `YouTube verified: ${channel?.title ?? "channel"} — connection healthy`);
+      } catch (e) {
+        const msg = errorMessage(e);
+        lastError = `Verify: ${msg}`;
+        opts.addActivity("warn", `Verify check: ${msg} — account remains connected; only explicit Disconnect clears tokens`);
+      }
+      return this.getStatus();
     },
 
     async selectStream(broadcastId: string, resuming = false): Promise<StreamInfo> {
@@ -543,7 +589,21 @@ export function createYouTube(
       }
     },
 
+    async handleHighWaterDecay(): Promise<number> {
+      if (!streamState) return 0;
+      const curLikes = db.getStats().likeCount;
+      const curSubs = db.getStats().subscriberCount;
+      db.decayHighWaterIfNeeded("like", curLikes);
+      db.decayHighWaterIfNeeded("sub", curSubs);
+      return streamState ? 60_000 : 0;
+    },
+
     getStatus(): ConnectionStatus {
+      const hwSub = db.getHighWater("sub");
+      const hwLike = db.getHighWater("like");
+      const now = Date.now();
+      const decayInSub = hwSub.updatedAt ? Math.max(0, 60_000 - (now - hwSub.updatedAt)) : null;
+      const decayInLike = hwLike.updatedAt ? Math.max(0, 60_000 - (now - hwLike.updatedAt)) : null;
       return {
         oauthConfigured,
         connected: Boolean(channel),
@@ -558,6 +618,10 @@ export function createYouTube(
         subscriberCountAvailable,
         subscriberIdentityAvailable: false,
         note: NOTE,
+        highWaterSub: hwSub.value,
+        highWaterSubDecayIn: decayInSub,
+        highWaterLike: hwLike.value,
+        highWaterLikeDecayIn: decayInLike,
       };
     },
 

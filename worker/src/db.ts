@@ -1,7 +1,8 @@
 // DO SQLite helpers — same schema as server/src/db.ts, using ctx.storage.sql.
 // All queries run inside the DO's single-threaded context, so no WAL races.
 
-import type { AppSettings, GameEvent, Stats, StreamInfo } from "./types.js";
+import type { AppSettings, GameEvent, GiftMappingEntry, Stats, StreamInfo } from "./types.js";
+import { DEFAULT_GIFT_MAPPING } from "./types.js";
 import { DEFAULT_SETTINGS } from "./types.js";
 
 export interface StoredStreamState {
@@ -65,6 +66,17 @@ export function createDb(sql: SqlStorage) {
       channel_json TEXT,
       updated_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS tiktok_state (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      username TEXT,
+      room_id TEXT,
+      state TEXT NOT NULL DEFAULT 'disconnected',
+      last_error TEXT,
+      reconnect_attempt INTEGER NOT NULL DEFAULT 0,
+      viewer_count INTEGER,
+      last_event_at INTEGER,
+      is_live INTEGER
+    );
     CREATE TABLE IF NOT EXISTS stream_state (
       broadcast_id TEXT PRIMARY KEY,
       video_id TEXT NOT NULL,
@@ -96,6 +108,26 @@ export function createDb(sql: SqlStorage) {
   } catch {
     // already exists — DO SQLite throws on duplicate column
   }
+  // Dual-platform migrations
+  try { sql.exec("ALTER TABLE events ADD COLUMN extra_json TEXT"); } catch {}
+  try { sql.exec("ALTER TABLE events ADD COLUMN coin_value INTEGER"); } catch {}
+  try { sql.exec("ALTER TABLE events ADD COLUMN gift_name TEXT"); } catch {}
+  try { sql.exec("ALTER TABLE stats ADD COLUMN gifts_total INTEGER NOT NULL DEFAULT 0"); } catch {}
+  try { sql.exec("ALTER TABLE stats ADD COLUMN gifts_total_coins INTEGER NOT NULL DEFAULT 0"); } catch {}
+  try { sql.exec("ALTER TABLE stats ADD COLUMN combo INTEGER NOT NULL DEFAULT 0"); } catch {}
+  try { sql.exec("ALTER TABLE stats ADD COLUMN combo_expires_at INTEGER"); } catch {}
+  try { sql.exec("ALTER TABLE stats ADD COLUMN boss_progress INTEGER NOT NULL DEFAULT 0"); } catch {}
+  try { sql.exec("ALTER TABLE stats ADD COLUMN level INTEGER NOT NULL DEFAULT 1"); } catch {}
+  try { sql.exec("ALTER TABLE stats ADD COLUMN gifts_this_level INTEGER NOT NULL DEFAULT 0"); } catch {}
+  try { sql.exec("ALTER TABLE stats ADD COLUMN top_gifter_name TEXT"); } catch {}
+  try { sql.exec("ALTER TABLE stats ADD COLUMN top_gifter_avatar TEXT"); } catch {}
+  try { sql.exec("ALTER TABLE stats ADD COLUMN top_gifter_coins INTEGER NOT NULL DEFAULT 0"); } catch {}
+  try { sql.exec("ALTER TABLE stats ADD COLUMN high_water_sub INTEGER"); } catch {}
+  try { sql.exec("ALTER TABLE stats ADD COLUMN high_water_like INTEGER"); } catch {}
+  try { sql.exec("ALTER TABLE stats ADD COLUMN high_water_sub_updated_at INTEGER"); } catch {}
+  try { sql.exec("ALTER TABLE stats ADD COLUMN high_water_like_updated_at INTEGER"); } catch {}
+  try { sql.exec("CREATE TABLE IF NOT EXISTS gifter_totals (name TEXT PRIMARY KEY, coins INTEGER NOT NULL DEFAULT 0, avatar TEXT)"); } catch {}
+  try { sql.exec("CREATE TABLE IF NOT EXISTS tiktok_state (id INTEGER PRIMARY KEY CHECK (id = 1), username TEXT, room_id TEXT, state TEXT NOT NULL DEFAULT 'disconnected', last_error TEXT, reconnect_attempt INTEGER NOT NULL DEFAULT 0, viewer_count INTEGER, last_event_at INTEGER, is_live INTEGER)"); } catch {}
 
   return {
     sql,
@@ -124,21 +156,24 @@ export function createDb(sql: SqlStorage) {
 
     // ── events ────────────────────────────────────────────────────────
     insertEvent(event: GameEvent): boolean {
-      const cursor = sql.exec(
-        `INSERT OR IGNORE INTO events
-         (id, type, actor_name, actor_image, count, source, simulated, message, status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
-        event.id,
-        event.type,
-        event.actorName,
-        event.actorImage,
-        event.count,
-        event.source,
-        event.simulated ? 1 : 0,
-        event.message,
-        event.createdAt,
-      );
-      return cursor.rowsWritten > 0;
+      try {
+        const cursor = sql.exec(
+          `INSERT OR IGNORE INTO events
+           (id, type, actor_name, actor_image, count, source, simulated, message, status, created_at, extra_json, coin_value, gift_name)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
+          event.id, event.type, event.actorName, event.actorImage, event.count, event.source, event.simulated ? 1 : 0, event.message, event.createdAt,
+          event.extra ? JSON.stringify(event.extra) : (event.coinValue != null || event.giftName ? JSON.stringify({ coinValue: event.coinValue, giftName: event.giftName, giftImageUrl: event.giftImageUrl, comboCount: event.comboCount }) : null),
+          event.coinValue ?? null, event.giftName ?? null,
+        );
+        return cursor.rowsWritten > 0;
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        if (msg.includes("no such column") || msg.includes("has no column")) {
+          const cursor = sql.exec(`INSERT OR IGNORE INTO events (id, type, actor_name, actor_image, count, source, simulated, message, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`, event.id, event.type, event.actorName, event.actorImage, event.count, event.source, event.simulated ? 1 : 0, event.message, event.createdAt);
+          return cursor.rowsWritten > 0;
+        }
+        throw e;
+      }
     },
 
     getNextPendingEvent(): GameEvent | null {
@@ -156,6 +191,118 @@ export function createDb(sql: SqlStorage) {
     getEvent(id: string): (GameEvent & { status: string }) | null {
       const row = tryOne(sql.exec(`SELECT * FROM events WHERE id = ?`, id) as unknown as { one(): GameEventRow & { status: string } });
       return row ? { ...rowToEvent(row), status: row.status } : null;
+    },
+
+    addGiftStats(coins: number, gifterName: string, avatar: string | null): void {
+      const now = Date.now();
+      try {
+        const settings = this.getSettings("production");
+        const bossEvery = settings.bossEvery ?? 25;
+        const levelThreshold = settings.levelThreshold ?? 50;
+        const comboWindowMs = settings.comboWindowMs ?? 6000;
+        const prevCombo = Number(this.getStatRaw("combo") ?? 0);
+        const prevExpires = this.getStatRaw("comboExpiresAt") ? Number(this.getStatRaw("comboExpiresAt")) : null;
+        const combo = prevExpires && now < prevExpires ? prevCombo + 1 : 1;
+        const newExpiresAt = now + comboWindowMs;
+        let bossProgress = Number(this.getStatRaw("bossProgress") ?? 0) + 1;
+        if (bossProgress >= bossEvery) bossProgress = 0;
+        let giftsThisLevel = Number(this.getStatRaw("giftsThisLevel") ?? 0) + 1;
+        let level = Number(this.getStatRaw("level") ?? 1) || 1;
+        if (giftsThisLevel >= levelThreshold) { level += 1; giftsThisLevel = 0; }
+        const newGiftsTotal = Number(this.getStatRaw("giftsTotal") ?? 0) + 1;
+        const newCoins = Number(this.getStatRaw("giftsTotalCoins") ?? 0) + coins;
+        if (gifterName) {
+          try { sql.exec("INSERT INTO gifter_totals (name, coins, avatar) VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET coins = coins + excluded.coins, avatar = COALESCE(excluded.avatar, gifter_totals.avatar)", gifterName, coins, avatar); } catch {}
+        }
+        let topRow: { name?: string; coins?: number; avatar?: string } | undefined;
+        try { topRow = (sql.exec("SELECT name, coins, avatar FROM gifter_totals ORDER BY coins DESC LIMIT 1").toArray()[0] as { name?: string; coins?: number; avatar?: string } | undefined); } catch {}
+        this.setStat("giftsTotal", newGiftsTotal);
+        this.setStat("giftsTotalCoins", newCoins);
+        this.setStat("combo", combo);
+        this.setStat("comboExpiresAt", newExpiresAt);
+        this.setStat("bossProgress", bossProgress);
+        this.setStat("level", level);
+        this.setStat("giftsThisLevel", giftsThisLevel);
+        if (topRow?.name) {
+          this.setStat("topGifterName", topRow.name);
+          this.setStat("topGifterAvatar", topRow.avatar ?? avatar ?? "");
+          this.setStat("topGifterCoins", Number(topRow.coins ?? coins));
+        } else if (gifterName) {
+          this.setStat("topGifterName", gifterName);
+          this.setStat("topGifterAvatar", avatar ?? "");
+          this.setStat("topGifterCoins", coins);
+        }
+      } catch (e) { console.warn("addGiftStats failed", e); }
+    },
+
+    getHighWater(kind: "sub" | "like"): { value: number | null; updatedAt: number | null } {
+      try {
+        const v = this.getStatRaw(kind === "sub" ? "highWaterSub" : "highWaterLike");
+        const t = this.getStatRaw(kind === "sub" ? "highWaterSubUpdatedAt" : "highWaterLikeUpdatedAt");
+        return { value: v == null ? null : Number(v), updatedAt: t == null ? null : Number(t) };
+      } catch { return { value: null, updatedAt: null }; }
+    },
+
+    setHighWater(kind: "sub" | "like", value: number | null): void {
+      const k = kind === "sub" ? "highWaterSub" : "highWaterLike";
+      const tk = kind === "sub" ? "highWaterSubUpdatedAt" : "highWaterLikeUpdatedAt";
+      this.setStat(k, value);
+      this.setStat(tk, Date.now());
+    },
+
+    decayHighWaterIfNeeded(kind: "sub" | "like", current: number | null): void {
+      const hw = this.getHighWater(kind);
+      if (hw.value === null || hw.updatedAt === null) return;
+      const elapsed = Date.now() - hw.updatedAt;
+      if (elapsed < 60_000) return;
+      const steps = Math.floor(elapsed / 60_000);
+      const floor = current != null ? current : 0;
+      const decayed = Math.max(floor, hw.value - steps);
+      const k = kind === "sub" ? "highWaterSub" : "highWaterLike";
+      const tk = kind === "sub" ? "highWaterSubUpdatedAt" : "highWaterLikeUpdatedAt";
+      if (decayed !== hw.value) this.setStat(k, decayed);
+      this.setStat(tk, Date.now());
+    },
+
+    getTikTokState(): { username: string | null; roomId: string | null; state: string; lastError: string | null; reconnectAttempt: number; viewerCount: number | null; lastEventAt: number | null; isLive: boolean | null } | null {
+      try {
+        const row = sql.exec("SELECT * FROM tiktok_state WHERE id = 1").toArray()[0] as Record<string, unknown> | undefined;
+        if (!row) return null;
+        return {
+          username: (row.username as string | null) ?? null,
+          roomId: (row.room_id as string | null) ?? null,
+          state: (row.state as string) ?? "disconnected",
+          lastError: (row.last_error as string | null) ?? null,
+          reconnectAttempt: Number(row.reconnect_attempt ?? 0),
+          viewerCount: row.viewer_count != null ? Number(row.viewer_count) : null,
+          lastEventAt: row.last_event_at != null ? Number(row.last_event_at) : null,
+          isLive: row.is_live != null ? Boolean(row.is_live) : null,
+        };
+      } catch { return null; }
+    },
+
+    saveTikTokState(s: { username: string | null; roomId: string | null; state: string; lastError: string | null; reconnectAttempt: number; viewerCount: number | null; lastEventAt: number | null; isLive: boolean | null }): void {
+      try {
+        sql.exec("INSERT INTO tiktok_state (id, username, room_id, state, last_error, reconnect_attempt, viewer_count, last_event_at, is_live) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET username=excluded.username, room_id=excluded.room_id, state=excluded.state, last_error=excluded.last_error, reconnect_attempt=excluded.reconnect_attempt, viewer_count=excluded.viewer_count, last_event_at=excluded.last_event_at, is_live=excluded.is_live",
+          s.username, s.roomId, s.state, s.lastError, s.reconnectAttempt, s.viewerCount, s.lastEventAt, s.isLive ? 1 : s.isLive === null ? null : 0);
+      } catch {}
+    },
+
+    clearTikTokState(): void {
+      try { sql.exec("DELETE FROM tiktok_state WHERE id = 1"); } catch {}
+    },
+
+    getTopGifter(): { name: string; coins: number; avatar: string | null } | null {
+      try {
+        const row = sql.exec("SELECT name, coins, avatar FROM gifter_totals ORDER BY coins DESC LIMIT 1").toArray()[0] as { name?: string; coins?: number; avatar?: string } | undefined;
+        if (!row?.name) return null;
+        return { name: row.name, coins: Number(row.coins ?? 0), avatar: row.avatar ?? null };
+      } catch { return null; }
+    },
+
+    getStatRaw(key: string): string | null {
+      const row = tryOne(sql.exec("SELECT value FROM stats WHERE key = ?", key) as unknown as { one(): { value: string } });
+      return row?.value ?? null;
     },
 
     getQueueDepth(): number {
@@ -200,12 +347,26 @@ export function createDb(sql: SqlStorage) {
       };
       const subscriber = stat("subscriberCount");
       const likes = stat("likeCount");
+      const comboExpiresAt = stat("comboExpiresAt") ? Number(stat("comboExpiresAt")) : null;
+      const combo = comboExpiresAt && comboExpiresAt < Date.now() ? 0 : num("combo", 0);
+      const hwSub = stat("highWaterSub");
+      const hwLike = stat("highWaterLike");
       return {
         crowsEliminated: num("crowsEliminated"),
         subscriberCount: subscriber === null ? null : Number(subscriber),
         likeCount: likes === null ? null : Number(likes),
         eventsProcessed: num("eventsProcessed"),
         lastSubscriberName: stat("lastSubscriberName"),
+        giftsTotal: num("giftsTotal", 0),
+        giftsTotalCoins: num("giftsTotalCoins", 0),
+        combo,
+        comboExpiresAt,
+        bossProgress: num("bossProgress", 0),
+        level: num("level", 1) || 1,
+        giftsThisLevel: num("giftsThisLevel", 0),
+        topGifter: stat("topGifterName") ? { name: stat("topGifterName")!, avatar: stat("topGifterAvatar"), coins: num("topGifterCoins", 0) } : null,
+        highWaterSub: hwSub == null ? null : Number(hwSub),
+        highWaterLike: hwLike == null ? null : Number(hwLike),
       };
     },
 
@@ -240,7 +401,8 @@ export function createDb(sql: SqlStorage) {
     },
 
     resetStats() {
-      sql.exec(`DELETE FROM stats WHERE key IN ('crowsEliminated', 'eventsProcessed', 'lastSubscriberName')`);
+      sql.exec(`DELETE FROM stats WHERE key IN ('crowsEliminated', 'eventsProcessed', 'lastSubscriberName', 'giftsTotal', 'giftsTotalCoins', 'combo', 'comboExpiresAt', 'bossProgress', 'level', 'giftsThisLevel', 'topGifterName', 'topGifterAvatar', 'topGifterCoins')`);
+      try { sql.exec(`DELETE FROM gifter_totals`); } catch {}
       sql.exec(`DELETE FROM processed_eliminations`);
     },
 
@@ -372,9 +534,29 @@ type GameEventRow = {
   simulated: number;
   message: string | null;
   created_at: number;
+  extra_json?: string | null;
+  coin_value?: number | null;
+  gift_name?: string | null;
 };
 
 function rowToEvent(row: GameEventRow): GameEvent {
+  let extra: Record<string, unknown> | null = null;
+  let coinValue: number | null = (row as { coin_value?: number | null }).coin_value ?? null;
+  let giftName: string | null = (row as { gift_name?: string | null }).gift_name ?? null;
+  let giftImageUrl: string | null = null;
+  let comboCount: number | null = null;
+  if (row.extra_json) {
+    try {
+      const parsed = JSON.parse(row.extra_json);
+      if (parsed && typeof parsed === "object") {
+        extra = parsed as Record<string, unknown>;
+        if (coinValue == null && typeof parsed.coinValue === "number") coinValue = parsed.coinValue;
+        if (giftName == null && typeof parsed.giftName === "string") giftName = parsed.giftName;
+        if (typeof parsed.giftImageUrl === "string") giftImageUrl = parsed.giftImageUrl;
+        if (typeof parsed.comboCount === "number") comboCount = parsed.comboCount;
+      }
+    } catch {}
+  }
   return {
     id: row.id,
     type: row.type,
@@ -385,6 +567,11 @@ function rowToEvent(row: GameEventRow): GameEvent {
     simulated: Boolean(row.simulated),
     message: row.message,
     createdAt: row.created_at,
+    coinValue,
+    giftName,
+    giftImageUrl,
+    comboCount,
+    extra,
   };
 }
 

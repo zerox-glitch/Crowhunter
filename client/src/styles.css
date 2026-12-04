@@ -367,3 +367,54 @@ input[type="range"]::-webkit-slider-thumb { appearance: none; width: 15px; heigh
   .section-heading h1 { font-size: 22px; }
   .panel { padding: 19px; }
 }
+
+/* --- Dual-platform cinematic additions (amber/charcoal) --- */
+.dashboard-shell.cinematic { background: radial-gradient(circle at 78% -8%, rgba(242,198,90,.11), transparent 34%), radial-gradient(circle at 8% 20%, rgba(116,153,71,.09), transparent 28%), #0b100d; }
+.mode-switch-panel { grid-column: 1 / -1; background: linear-gradient(145deg, rgba(30,22,10,.62), rgba(22,18,12,.92)); border-color: rgba(242,198,90,.18); }
+.mode-switch-heading { display:flex; align-items:center; gap:14px; margin-bottom:18px; }
+.mode-switch-heading h2 { font: 600 19px "Space Grotesk", sans-serif; margin:0; }
+.mode-switch-heading .eyebrow { color:#f2ca6b; }
+.mode-switch-row { display:grid; grid-template-columns: 1fr 1fr; gap:14px; }
+.mode-button { display:flex; align-items:center; gap:14px; padding:16px 18px; border-radius:14px; border:1px solid var(--line); background: rgba(12,18,14,.55); color:#d9e4d5; text-align:left; position:relative; transition: all .18s; }
+.mode-button:hover { border-color: rgba(242,198,90,.25); background: rgba(28,22,10,.55); transform: translateY(-1px); }
+.mode-button.active { border-color: rgba(242,198,90,.45); background: linear-gradient(145deg, rgba(242,198,90,.16), rgba(242,198,90,.07)); box-shadow: 0 8px 24px rgba(242,198,90,.12), inset 0 0 0 1px rgba(242,198,90,.18); }
+.mode-button.youtube.active { border-color: rgba(255,80,80,.32); background: linear-gradient(145deg, rgba(255,80,80,.10), rgba(20,14,14,.9)); }
+.mode-button.tiktok.active { border-color: #f2c65a; background: linear-gradient(145deg, rgba(242,198,90,.18), rgba(22,18,10,.95)); }
+.mode-icon { width:44px; height:44px; border-radius:11px; display:grid; place-items:center; background: rgba(255,255,255,.07); border:1px solid rgba(255,255,255,.09); flex:0 0 auto; }
+.mode-button strong { display:block; font: 700 13px "Space Grotesk", sans-serif; letter-spacing:.08em; }
+.mode-button small { display:block; color: var(--muted); font-size:10px; margin-top:2px; line-height:1.4; }
+.mode-check { color:#f2c65a; flex:0 0 auto; }
+.mode-note { margin:14px 0 0; color:#8d9c90; font-size:11px; line-height:1.6; padding:10px 12px; border-radius:10px; background: rgba(0,0,0,.18); border:1px solid rgba(255,255,255,.06); }
+.connection-panel.dimmed { opacity:.58; filter:saturate(.85); }
+.connection-panel.tiktok .channel-fallback.tiktok { background: linear-gradient(145deg, #1a1a1a, #2a1f0a); color:#f2c65a; border:1px solid rgba(242,198,90,.22); }
+.preview-meta { display:flex; gap:8px; align-items:center; }
+.platform-pill { padding:7px 10px; border-radius:8px; font-size:10px; font-weight:800; letter-spacing:.12em; border:1px solid; }
+.platform-pill.youtube { color:#ff9a8a; background: rgba(255,80,80,.10); border-color: rgba(255,80,80,.22); }
+.platform-pill.tiktok { color:#f2c65a; background: rgba(242,198,90,.12); border-color: rgba(242,198,90,.28); }
+.stats-bar { display:flex; flex-wrap:wrap; gap:8px; margin-top:14px; padding:10px 12px; border-radius:12px; background: rgba(7,12,8,.32); border:1px solid var(--line); }
+.stat-chip { display:inline-flex; align-items:center; gap:7px; padding:7px 10px; border-radius:999px; background: rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.08); font-size:11px; color:#cdd8c9; }
+.stat-chip strong { color:#f2c65a; font:700 12px "Space Grotesk", sans-serif; }
+.stat-chip.combo.hot { background: rgba(255,80,80,.14); border-color: rgba(255,80,80,.28); color:#ffd0c6; animation: comboPulse .9s ease-in-out infinite; }
+.stat-chip.combo.hot strong { color:#ff8c82; }
+@keyframes comboPulse { 0%,100%{ transform:scale(1)} 50%{ transform:scale(1.04)} }
+.highwater-grid { display:grid; grid-template-columns: 1fr 1fr; gap:10px; margin-top:14px; }
+.highwater-card { padding:11px 12px; border-radius:11px; background: rgba(7,12,8,.26); border:1px solid var(--line); display:flex; flex-direction:column; gap:4px; }
+.highwater-card strong { font-size:12px; color:#dbe6d5; }
+.highwater-card small { font-size:10px; color:var(--muted); line-height:1.4; }
+.highwater-card small.decay { color:#f2ca6b; font-family: ui-monospace, monospace; }
+.highwater-card small.hint { color:#6e7e71; font-style:italic; }
+.gift-table { margin-top:10px; border:1px solid var(--line); border-radius:12px; overflow:hidden; background: rgba(7,12,8,.18); }
+.gift-table-head { display:grid; grid-template-columns: 1.6fr .7fr 1fr 1fr; gap:8px; padding:10px 12px; background: rgba(242,198,90,.08); color:#f2ca6b; font-size:9px; font-weight:800; letter-spacing:.12em; }
+.gift-table-row { display:grid; grid-template-columns: 1.6fr .7fr 1fr 1fr; gap:8px; padding:8px 12px; align-items:center; border-top:1px solid rgba(255,255,255,.05); }
+.gift-table-row input, .gift-table-row select { min-height:30px; padding:6px 8px; font-size:11px; }
+.gift-inputs { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:8px; }
+.gift-inputs input { flex:1; min-width:80px; }
+.tiktok-test-row { margin-top:18px; padding:14px; border-radius:12px; background: rgba(242,198,90,.06); border:1px solid rgba(242,198,90,.14); }
+.tiktok-test-row h4 { margin:0 0 6px; font:600 12px "Space Grotesk", sans-serif; color:#f2c65a; }
+.tiktok-test-row small { color:var(--muted); font-size:10px; margin-top:6px; display:block; }
+.progress-preview { margin-top:14px; }
+.progress-bar { height:8px; border-radius:999px; background: rgba(255,255,255,.08); overflow:hidden; border:1px solid rgba(255,255,255,.06); }
+.progress-fill { height:100%; background: linear-gradient(90deg, #f2c65a, #ff8c5a); border-radius:999px; transition: width .4s ease; }
+.progress-preview small { display:block; margin-top:7px; color:var(--muted); font-size:10px; }
+.event-type.gift { color:#f2c65a; background: rgba(242,198,90,.14); }
+.event-type.follow { color:#ff8cb3; background: rgba(255,100,150,.12); }

@@ -1,0 +1,1 @@
+declare module "tiktok-live-connector" { export class TikTokLiveConnection { constructor(u:string,o?:unknown); connect():Promise<unknown>; disconnect():Promise<void>; on(e:string,fn:(d:unknown)=>void):void; } export const WebcastEvent: Record<string,string>; }

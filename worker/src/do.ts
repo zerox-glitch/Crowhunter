@@ -1,6 +1,7 @@
 import { createDb } from "./db.js";
 import { makeCrypto } from "./crypto.js";
 import { createYouTube } from "./youtube.js";
+import { createTikTok } from "./tiktok.js";
 import type { AppSettings, ConnectionStatus, GameEvent, Stats } from "./types.js";
 import { DEFAULT_SETTINGS } from "./types.js";
 
@@ -11,6 +12,7 @@ export class CrowHunterDurableObject implements DurableObject {
   private db!: ReturnType<typeof createDb>;
   private crypto!: ReturnType<typeof makeCrypto>;
   private youtube!: ReturnType<typeof createYouTube>;
+  private tiktok!: ReturnType<typeof createTikTok>;
   private initialized = false;
 
   // Queue state (replaces events.ts EventService)
@@ -45,6 +47,14 @@ export class CrowHunterDurableObject implements DurableObject {
         (b) => this.saveTokens(b),
       );
       this.youtube.restoreFromDb();
+      this.tiktok = createTikTok(this.db, this.env as unknown as Parameters<typeof createTikTok>[1], {
+        getGiftMapping: () => this.db.getSettings(this.env.APP_MODE === "production" ? "production" : "test").giftMapping,
+        enqueue: (e) => this.enqueue(e),
+        addActivity: (lvl, msg) => this.db.addActivity(lvl, msg),
+        scheduleAlarm: (delay, kind) => this.scheduleAlarm(kind, delay),
+        cancelAlarms: async () => this.cancelAlarms(),
+        db: this.db,
+      });
       this.db.resetActiveEvents(); // pending any active from previous crash
       this.initialized = true;
     });
@@ -90,9 +100,7 @@ export class CrowHunterDurableObject implements DurableObject {
   }
 
   private killsFor(event: GameEvent): number {
-    if (event.type === "like") return Math.max(1, event.count);
-    if (event.type === "subscriber" || event.type === "member") return Math.max(1, event.count) * 3;
-    return 0;
+    return Math.max(1, event.count);
   }
 
   private pump() {
@@ -211,12 +219,16 @@ export class CrowHunterDurableObject implements DurableObject {
       if (kind === "chat") {
         const delay = await this.youtube.handleChatAlarm();
         if (delay > 0) {
-          // Only schedule next if stream still selected (polling active)
           if (this.youtube.getStatus().stream) await this.scheduleAlarm("chat", delay);
         }
       } else if (kind === "stats") {
         const delay = await this.youtube.handleStatsAlarm();
         if (delay > 0 && this.youtube.getStatus().stream) await this.scheduleAlarm("stats", delay);
+      } else if (kind === "highWaterDecay") {
+        const delay = await this.youtube.handleHighWaterDecay();
+        if (delay > 0) await this.scheduleAlarm("highWaterDecay", delay);
+      } else if (kind === "tiktokReconnect") {
+        await this.tiktok.handleReconnectAlarm();
       } else if (kind === "pump") {
         this.pump();
       } else if (kind === "renderTimeout") {
@@ -456,14 +468,77 @@ export class CrowHunterDurableObject implements DurableObject {
       const guard = requireAdmin();
       if (guard) return guard;
       try {
-        const status = await this.youtube.getStatus(); // verify re-fetches channel; simplified
-        // Call youtube verify if available
-        // For WORKER, reuse existing status + refresh
+        const status = await this.youtube.verify();
         this.broadcast({ type: "state", state: this.getState() });
         return json(status);
       } catch (e) {
         return json({ error: errorMessage(e) }, 400);
       }
+    }
+
+    // Platform mode
+    if (path === "/api/mode" && method === "POST") {
+      const guard = requireAdmin();
+      if (guard) return guard;
+      try {
+        const body = await request.json() as { platform?: string };
+        const platform = body.platform as "youtube" | "tiktok";
+        if (platform !== "youtube" && platform !== "tiktok") return json({ error: "Invalid platform" }, 400);
+        const settings = this.db.updateSettings({ platform } as Partial<AppSettings>, this.env.APP_MODE === "production" ? "production" : "test");
+        this.db.addActivity("info", `Platform switched to ${platform.toUpperCase()} mode`);
+        this.broadcast({ type: "state", state: this.getState() });
+        return json(settings);
+      } catch (e) { return json({ error: errorMessage(e) }, 400); }
+    }
+    if (path === "/api/mode" && method === "GET") {
+      const settings = this.db.getSettings(this.env.APP_MODE === "production" ? "production" : "test");
+      return json({ platform: settings.platform });
+    }
+    if (path === "/api/tiktok/status" && method === "GET") {
+      return json(this.tiktok.getStatus());
+    }
+    if (path === "/api/tiktok/connect" && method === "POST") {
+      const guard = requireAdmin();
+      if (guard) return guard;
+      try {
+        const body = await request.json() as { username?: string };
+        const username = body.username?.trim();
+        if (!username) return json({ error: "TikTok username required" }, 400);
+        this.db.updateSettings({ platform: "tiktok", tiktokUsername: username } as Partial<AppSettings>, this.env.APP_MODE === "production" ? "production" : "test");
+        await this.tiktok.connect(username);
+        this.broadcast({ type: "state", state: this.getState() });
+        return json(this.tiktok.getStatus());
+      } catch (e) { return json({ error: errorMessage(e) }, 400); }
+    }
+    if (path === "/api/tiktok/disconnect" && method === "POST") {
+      const guard = requireAdmin();
+      if (guard) return guard;
+      await this.tiktok.disconnectAndClear();
+      this.broadcast({ type: "state", state: this.getState() });
+      return json({ ok: true });
+    }
+    if (path === "/api/tiktok/test-gift" && method === "POST") {
+      const guard = requireAdmin();
+      if (guard) return guard;
+      const rk = `rate:tiktoktest:${Date.now() >> 12}`;
+      const c = ((await this.ctx.storage.get<number>(rk)) ?? 0) + 1;
+      await this.ctx.storage.put(rk, c);
+      if (c > 60) return json({ error: "Rate limit" }, 429);
+      if (!testEventsAllowed()) return json({ error: "Test events are disabled in production mode." }, 403);
+      const body = (await request.json().catch(() => ({}))) as { coins?: number; giftName?: string; sender?: string };
+      const coins = Math.min(10000, Math.max(1, body.coins ?? 1));
+      const giftName = (body.giftName?.trim() || "Rose").slice(0, 60);
+      const sender = (body.sender?.trim() || "Test Gifter").slice(0, 60);
+      let queued: boolean;
+      try { queued = this.tiktok.simulateGift(coins, giftName, sender); } catch {
+        const mp = this.db.getSettings(this.env.APP_MODE === "production" ? "production" : "test").giftMapping;
+        const shots = mp.find((m) => coins >= m.minCoins && (m.maxCoins === null || coins <= m.maxCoins))?.shots ?? Math.max(1, coins);
+        const ev: GameEvent = { id: `test:tiktok:gift:${crypto.randomUUID()}`, type: "gift", actorName: `[TEST] ${sender}`, actorImage: null, count: shots, source: "tiktok-gift-test", simulated: true, message: `[TEST] ${giftName} (${coins} coins) -> ${shots} shots`, createdAt: Date.now(), coinValue: coins, giftName };
+        queued = this.enqueue(ev as GameEvent);
+        this.db.addGiftStats(coins, `[TEST] ${sender}`, null);
+      }
+      this.broadcast({ type: "state", state: this.getState() });
+      return json({ ok: true, queued }, queued ? 202 : 200);
     }
 
     if (path === "/api/settings" && method === "PUT") {
@@ -709,6 +784,7 @@ export class CrowHunterDurableObject implements DurableObject {
       settings: this.db.getSettings(this.env.APP_MODE === "production" ? "production" : "test"),
       stats: this.db.getStats(),
       connection: this.youtube.getStatus(),
+      tiktok: this.tiktok.getStatus(),
       queueDepth: this.db.getQueueDepth(),
       recentEvents: this.db.getRecentEvents(100),
       activity: this.db.getActivity(100),
