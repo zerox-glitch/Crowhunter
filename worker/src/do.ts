@@ -87,7 +87,14 @@ export class CrowHunterDurableObject implements DurableObject {
     try {
       const opened = await this.crypto.open(row.tokens);
       return JSON.parse(opened);
-    } catch {
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      // Persisted tokens exist but can't be decrypted (key rotated/missing) — surface error
+      try {
+        this.db.addActivity("error", `Token decrypt failed: ${msg} — re-connect YouTube required`);
+      } catch {}
+      // eslint-disable-next-line no-console
+      console.error("[do] getTokens decrypt failed:", msg);
       return null;
     }
   }

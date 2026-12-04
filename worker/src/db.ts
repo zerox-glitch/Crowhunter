@@ -481,6 +481,11 @@ export function createDb(sql: SqlStorage) {
       sql.exec(`DELETE FROM oauth_tokens`);
     },
 
+    updateOAuthChannel(channel: unknown) {
+      const json = channel ? JSON.stringify(channel) : null;
+      sql.exec(`UPDATE oauth_tokens SET channel_json = ?, updated_at = ? WHERE id = 1`, json, Date.now());
+    },
+
     saveSelectedStream(stream: StreamInfo | null) {
       if (!stream) {
         sql.exec(`DELETE FROM settings WHERE key = 'selectedStream'`);

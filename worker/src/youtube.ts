@@ -147,6 +147,12 @@ export function createYouTube(
     if (item.statistics?.subscriberCount !== undefined && subscriberCountAvailable) {
       db.setSubscriberCount(Number(item.statistics.subscriberCount));
     }
+    // Persist channel durably — saveTokens may have stored null channel initially
+    try {
+      db.updateOAuthChannel(channel);
+    } catch {}
+    // eslint-disable-next-line no-console
+    console.log(`[youtube] refreshed channel ${channel.id} ${channel.title}`);
   }
 
   async function refreshAccessToken(): Promise<string | null> {
@@ -465,6 +471,10 @@ export function createYouTube(
       const tokens = (await res.json()) as TokenBundle;
       await _saveTokens(tokens);
       await doRefreshChannel(tokens.access_token);
+      // Re-save after channel is known so restoreFromDb sees it
+      try {
+        await _saveTokens(tokens);
+      } catch {}
       state = "connected";
       lastError = null;
       opts.addActivity("info", `YouTube connected: ${channel?.title ?? "channel"}`);

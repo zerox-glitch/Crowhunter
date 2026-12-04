@@ -266,7 +266,11 @@ export function Dashboard() {
               <div className="mode-icon"><Gift size={22} /></div><div><strong>TIKTOK LIVE</strong><small>Gifts scaled by coins • Combo • Boss crow</small></div>{isTikTokMode && <CheckCircle2 size={18} className="mode-check" />}
             </button>
           </div>
-          <p className="mode-note">{isYouTubeMode ? "YouTube mode: VYCE is connected via OAuth. Sub counts use high-water mark (decays 1/60s, no farming). Overlay follows YouTube events." : `TikTok mode: ${tiktok.connected ? `@${tiktok.username} LIVE` : "connect a TikTok LIVE username"} — gifts drive crow eliminations, combo & boss crow active. Same overlay URL.`}</p>
+          <p className="mode-note">
+            {isYouTubeMode
+              ? `YouTube mode: ${connection.connected ? `${connection.channel?.title ?? "YouTube"} is connected via OAuth` : "not connected — Connect YouTube below"} • Sub counts use high-water mark (decays 1/60s, no farming). Overlay follows YouTube events.`
+              : `TikTok mode: ${tiktok.connected ? `@${tiktok.username} LIVE` : "connect a TikTok LIVE username"} — gifts drive crow eliminations, combo & boss crow active. Same overlay URL.`}
+          </p>
         </section>
 
         <section className="preview-section panel">
