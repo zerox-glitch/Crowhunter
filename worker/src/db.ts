@@ -84,6 +84,10 @@ export function createDb(sql: SqlStorage) {
       event_id TEXT NOT NULL,
       created_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS oauth_states (
+      state TEXT PRIMARY KEY,
+      expires_at INTEGER NOT NULL
+    );
   `);
 
   // Lightweight migration
@@ -333,10 +337,27 @@ export function createDb(sql: SqlStorage) {
       }
     },
 
+    // ── oauth state (durable — Map in memory dies when DO hibernates/restarts) ──
+    saveOAuthState(state: string, expiresAt: number) {
+      sql.exec(`INSERT INTO oauth_states(state, expires_at) VALUES(?, ?) ON CONFLICT(state) DO UPDATE SET expires_at = excluded.expires_at`, state, expiresAt);
+      // opportunistic prune
+      sql.exec(`DELETE FROM oauth_states WHERE expires_at < ?`, Date.now());
+    },
+
+    loadOAuthState(state: string): number | null {
+      const row = tryOne(sql.exec(`SELECT expires_at FROM oauth_states WHERE state = ?`, state) as unknown as { one(): { expires_at: number } });
+      return row ? Number(row.expires_at) : null;
+    },
+
+    deleteOAuthState(state: string) {
+      sql.exec(`DELETE FROM oauth_states WHERE state = ?`, state);
+    },
+
     pruneOldData() {
       const cutoff = Date.now() - 1000 * 60 * 60 * 24 * 30;
       sql.exec(`DELETE FROM events WHERE status = 'done' AND created_at < ?`, cutoff);
       sql.exec(`DELETE FROM processed_eliminations WHERE created_at < ?`, cutoff);
+      sql.exec(`DELETE FROM oauth_states WHERE expires_at < ?`, Date.now());
     },
   };
 }

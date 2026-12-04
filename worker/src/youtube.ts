@@ -86,7 +86,9 @@ export function createYouTube(
   let chatInitialized = false;
   let streamState: StoredStreamState | null = null;
   let lastChannelPoll = 0;
-  const oauthStates = new Map<string, number>();
+  // OAuth state is stored durably in DO SQLite (oauth_states table) — the old in-memory Map
+  // lost entries when the DO hibernated/evicted between the redirect to Google and the
+  // callback, causing "Invalid or expired OAuth state".
 
   let _getTokens: () => Promise<TokenBundle | null> = async () => null;
   let _saveTokens: (b: TokenBundle) => Promise<void> = async () => {};
@@ -401,9 +403,8 @@ export function createYouTube(
     createAuthUrl(): string {
       if (!oauthConfigured) throw new Error("Google OAuth is not configured. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET.");
       const state = randomState();
-      oauthStates.set(state, Date.now() + 10 * 60_000);
-      for (const [k, exp] of oauthStates) if (exp < Date.now()) oauthStates.delete(k);
-      const redirect = env.GOOGLE_REDIRECT_URI ?? `${env.APP_BASE_URL ?? ""}/api/auth/callback`;
+      db.saveOAuthState(state, Date.now() + 10 * 60_000);
+      const redirect = env.GOOGLE_REDIRECT_URI ?? `${env.APP_BASE_URL ?? ""}/api/auth/google/callback`;
       const params = new URLSearchParams({
         client_id: env.GOOGLE_CLIENT_ID ?? "",
         redirect_uri: redirect,
@@ -418,10 +419,11 @@ export function createYouTube(
     },
 
     async handleCallback(code: string, stateParam: string): Promise<void> {
-      const expiry = oauthStates.get(stateParam);
-      oauthStates.delete(stateParam);
+      const expiry = db.loadOAuthState(stateParam);
+      // consume single-use state regardless of outcome — prevents replay
+      if (expiry !== null) db.deleteOAuthState(stateParam);
       if (!expiry || expiry < Date.now()) throw new Error("Invalid or expired OAuth state");
-      const redirect = env.GOOGLE_REDIRECT_URI ?? `${env.APP_BASE_URL ?? ""}/api/auth/callback`;
+      const redirect = env.GOOGLE_REDIRECT_URI ?? `${env.APP_BASE_URL ?? ""}/api/auth/google/callback`;
       const res = await fetch("https://oauth2.googleapis.com/token", {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },

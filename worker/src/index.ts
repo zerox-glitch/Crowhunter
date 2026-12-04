@@ -1,9 +1,5 @@
 import { CrowHunterDurableObject } from "./do.js";
 
-// Worker entry — routes /api/* and /ws to the Durable Object, everything
-// else to static assets (client/dist). Keeps /api and /ws on the SAME origin
-// so `new WebSocket(`${protocol}://${location.host}/ws`)` stays unchanged.
-
 export { CrowHunterDurableObject };
 
 interface Env {
@@ -27,12 +23,9 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
 
-    // Health check can be answered without DO (useful for deploy checks)
     if (path === "/api/health" && request.method === "GET") {
-      // Also ensure DO is warm (lazy init)
       const id = env.CROW_HUNTER_DO.idFromName("crow-hunter");
       const stub = env.CROW_HUNTER_DO.get(id);
-      // Forward to DO for consistent state, but if DO fails still return ok
       try {
         return await stub.fetch(request);
       } catch {
@@ -42,32 +35,54 @@ export default {
       }
     }
 
-    // API, WebSocket, and uploads go to the Durable Object
     if (path.startsWith("/api/") || path === "/ws" || path.startsWith("/uploads/")) {
       const id = env.CROW_HUNTER_DO.idFromName("crow-hunter");
       const stub = env.CROW_HUNTER_DO.get(id);
       return stub.fetch(request);
     }
 
-    // Static assets (Vite build) — SPA fallback for /, /overlay, /dashboard
-    // Cloudflare Pages/Workers Assets handles this automatically when
-    // `not_found_handling = "single-page-application"` but we also
-    // handle it here for wrangler dev compatibility.
+    // SPA: all non-API routes serve the frontend.
+    // Explicit binding + not_found_handling = "single-page-application" + Worker fallback
+    // so that direct navigation to /dashboard and /overlay never 404s (OBS needs /overlay).
     if (env.ASSETS) {
+      // For SPA routes, serve index.html directly — don't rely on a 404-then-fallback race.
+      const isSpaRoute =
+        path === "/" ||
+        path === "/dashboard" ||
+        path === "/overlay" ||
+        path.startsWith("/dashboard/") ||
+        path.startsWith("/overlay/");
+
+      if (isSpaRoute) {
+        const indexReq = new Request(new URL("/index.html", request.url), request);
+        const indexRes = await env.ASSETS.fetch(indexReq);
+        if (indexRes.status !== 404) {
+          const h = new Headers(indexRes.headers);
+          h.set("X-Content-Type-Options", "nosniff");
+          h.set("X-Frame-Options", "SAMEORIGIN");
+          h.set("Referrer-Policy", "no-referrer");
+          return new Response(indexRes.body, { status: 200, headers: h });
+        }
+      }
+
       const assetRes = await env.ASSETS.fetch(request);
       if (assetRes.status !== 404) {
-        // Add security headers similar to helmet (Worker can't use helmet middleware)
         const headers = new Headers(assetRes.headers);
         headers.set("X-Content-Type-Options", "nosniff");
         headers.set("X-Frame-Options", "SAMEORIGIN");
         headers.set("Referrer-Policy", "no-referrer");
         return new Response(assetRes.body, { status: assetRes.status, headers });
       }
-      // SPA fallback — serve index.html for known routes
-      if (path === "/" || path === "/overlay" || path === "/dashboard" || !path.includes(".")) {
+
+      // Final SPA fallback: any path without a file extension is an app route.
+      if (!path.includes(".")) {
         const indexReq = new Request(new URL("/index.html", request.url), request);
         const indexRes = await env.ASSETS.fetch(indexReq);
-        if (indexRes.status !== 404) return indexRes;
+        if (indexRes.status !== 404) {
+          const h2 = new Headers(indexRes.headers);
+          h2.set("X-Content-Type-Options", "nosniff");
+          return new Response(indexRes.body, { status: 200, headers: h2 });
+        }
       }
       return assetRes;
     }
