@@ -57,6 +57,25 @@ export class CrowHunterDurableObject implements DurableObject {
       });
       this.db.resetActiveEvents(); // pending any active from previous crash
       this.initialized = true;
+      // ── Resume polling after deploy/restart ─────────────────────────
+      // pendingAlarms is in-memory; after a deploy or DO eviction the
+      // SQLite-persisted YouTube selection is still there but alarms are
+      // gone. Re-schedule from durable state so banner/card don't go stale
+      // and the connection survives across deploys without user clicks.
+      const yt = this.youtube.getStatus();
+      if (yt.stream) {
+        await this.scheduleAlarm("chat", 800);
+        await this.scheduleAlarm("stats", 2200);
+        await this.scheduleAlarm("highWaterDecay", 60_000);
+        this.db.addActivity("info", `Restored YouTube session across deploy: ${yt.channel?.title ?? "YouTube"} → ${yt.stream.title}`);
+      } else if (yt.channel) {
+        this.db.addActivity("info", `Restored YouTube account ${yt.channel.title} (no livestream selected yet)`);
+      }
+      const tt = this.tiktok.getStatus();
+      if (tt.username && tt.state !== "disconnected") {
+        await this.scheduleAlarm("tiktokReconnect", 1200);
+        this.db.addActivity("info", `Restored TikTok session @${tt.username} across deploy`);
+      }
     });
   }
 

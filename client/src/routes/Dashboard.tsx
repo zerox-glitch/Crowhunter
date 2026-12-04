@@ -271,7 +271,28 @@ export function Dashboard() {
 
         <section className="preview-section panel">
           <div className="section-heading">
-            <div><span className="eyebrow">LIVE PREVIEW</span><h1>The cornfield is ready.</h1></div>
+            <div>
+              <span className="eyebrow">
+                {isYouTubeMode
+                  ? connection.stream
+                    ? `● LIVE • ${connection.stream.concurrentViewers != null ? `${connection.stream.concurrentViewers.toLocaleString()} watching` : "LIVE"}`
+                    : connection.connected
+                      ? `● ${connection.state.toUpperCase()} • ${connection.channel?.title ?? "YouTube"}`
+                      : `${connection.state.toUpperCase()} • Connect YouTube`
+                  : tiktok.connected && tiktok.isLive
+                    ? `● LIVE • @${tiktok.username} • ${tiktok.viewerCount != null ? `${tiktok.viewerCount} watching` : "LIVE"}`
+                    : tiktok.connected
+                      ? `● ${tiktok.state.toUpperCase()} • @${tiktok.username}`
+                      : `${tiktok.state.toUpperCase()} • Connect TikTok`}
+              </span>
+              <h1>
+                {isYouTubeMode
+                  ? connection.stream?.title ?? (connection.connected ? `Ready — ${connection.channel?.title ?? "select a livestream"}` : "The cornfield is ready.")
+                  : tiktok.connected
+                    ? `@${tiktok.username} — TikTok hunt`
+                    : "The cornfield is ready."}
+              </h1>
+            </div>
             <div className="preview-meta"><span className={`mode-pill ${draft.mode}`}>{draft.mode === "test" ? "TEST MODE" : "PRODUCTION"}</span><span className={`platform-pill ${draft.platform}`}>{draft.platform.toUpperCase()}</span></div>
           </div>
           <div className="preview-frame"><GameCanvas settings={draft} stats={state.stats} connection={connection} gameEvent={gameEvent} send={send} variant="preview" /></div>
