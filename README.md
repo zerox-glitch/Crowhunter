@@ -406,3 +406,4 @@ Open `/overlay` or the dashboard preview. Events intentionally remain pending un
 ## License and assets
 
 Application source is provided for this project. The hunter, crows, scenery, particles, and all sound effects are generated in code; there are no third-party art, sound, or font runtime dependencies.
+
