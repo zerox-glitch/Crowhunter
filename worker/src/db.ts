@@ -20,6 +20,18 @@ export interface ConnectionChannel {
   thumbnailUrl: string | null;
 }
 
+// Cloudflare DO SQLite: `cursor.one()` throws "Expected exactly one result from SQL query, but got no results."
+// when 0 rows — casting `as T|undefined` does NOT prevent the throw. Every singleton lookup must be tolerant.
+function tryOne<T>(cursor: { one(): T }): T | undefined {
+  try {
+    return cursor.one();
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (msg.includes("Expected exactly one result") || msg.includes("got no results")) return undefined;
+    throw e;
+  }
+}
+
 export function createDb(sql: SqlStorage) {
   // Initial schema — idempotent
   sql.exec(`
@@ -88,7 +100,7 @@ export function createDb(sql: SqlStorage) {
     getSettings(appMode: "test" | "production"): AppSettings {
       const result: AppSettings = { ...DEFAULT_SETTINGS, mode: appMode };
       for (const key of Object.keys(result) as (keyof AppSettings)[]) {
-        const row = sql.exec(`SELECT value FROM settings WHERE key = ?`, key).one() as { value: string } | undefined;
+        const row = tryOne(sql.exec(`SELECT value FROM settings WHERE key = ?`, key) as unknown as { one(): { value: string } });
         if (!row) continue;
         try {
           (result as unknown as Record<string, unknown>)[key] = JSON.parse(row.value);
@@ -126,9 +138,9 @@ export function createDb(sql: SqlStorage) {
     },
 
     getNextPendingEvent(): GameEvent | null {
-      const row = sql.exec(`SELECT * FROM events WHERE status = 'pending' ORDER BY created_at ASC, rowid ASC LIMIT 1`).one() as
-        | (GameEventRow & { status: string })
-        | undefined;
+      const row = tryOne(
+        sql.exec(`SELECT * FROM events WHERE status = 'pending' ORDER BY created_at ASC, rowid ASC LIMIT 1`) as unknown as { one(): GameEventRow & { status: string } },
+      );
       return row ? rowToEvent(row) : null;
     },
 
@@ -138,12 +150,13 @@ export function createDb(sql: SqlStorage) {
     },
 
     getEvent(id: string): (GameEvent & { status: string }) | null {
-      const row = sql.exec(`SELECT * FROM events WHERE id = ?`, id).one() as (GameEventRow & { status: string }) | undefined;
+      const row = tryOne(sql.exec(`SELECT * FROM events WHERE id = ?`, id) as unknown as { one(): GameEventRow & { status: string } });
       return row ? { ...rowToEvent(row), status: row.status } : null;
     },
 
     getQueueDepth(): number {
-      const row = sql.exec(`SELECT COUNT(*) AS count FROM events WHERE status IN ('pending', 'active')`).one() as { count: number };
+      const row = tryOne(sql.exec(`SELECT COUNT(*) AS count FROM events WHERE status IN ('pending', 'active')`) as unknown as { one(): { count: number } });
+      if (!row) return 0;
       return Number(row.count);
     },
 
@@ -174,7 +187,7 @@ export function createDb(sql: SqlStorage) {
     // ── stats ─────────────────────────────────────────────────────────
     getStats(): Stats {
       const stat = (key: string): string | null => {
-        const row = sql.exec(`SELECT value FROM stats WHERE key = ?`, key).one() as { value: string } | undefined;
+        const row = tryOne(sql.exec(`SELECT value FROM stats WHERE key = ?`, key) as unknown as { one(): { value: string } });
         return row?.value ?? null;
       };
       const num = (key: string, fallback = 0): number => {
@@ -228,7 +241,8 @@ export function createDb(sql: SqlStorage) {
     },
 
     getEliminationCount(eventId: string): number {
-      const row = sql.exec(`SELECT COUNT(*) AS count FROM processed_eliminations WHERE event_id = ?`, eventId).one() as { count: number };
+      const row = tryOne(sql.exec(`SELECT COUNT(*) AS count FROM processed_eliminations WHERE event_id = ?`, eventId) as unknown as { one(): { count: number } });
+      if (!row) return 0;
       return Number(row.count);
     },
 
@@ -243,7 +257,7 @@ export function createDb(sql: SqlStorage) {
 
     // ── stream_state / oauth ──────────────────────────────────────────
     getStreamState(broadcastId: string): StoredStreamState | null {
-      const row = sql.exec(`SELECT * FROM stream_state WHERE broadcast_id = ?`, broadcastId).one() as Record<string, unknown> | undefined;
+      const row = tryOne(sql.exec(`SELECT * FROM stream_state WHERE broadcast_id = ?`, broadcastId) as unknown as { one(): Record<string, unknown> });
       if (!row) return null;
       return {
         broadcastId: String(row.broadcast_id),
@@ -292,9 +306,7 @@ export function createDb(sql: SqlStorage) {
     },
 
     loadOAuth(): { tokens: string; channel: ConnectionChannel | null } | null {
-      const row = sql.exec(`SELECT tokens, channel_json FROM oauth_tokens WHERE id = 1`).one() as
-        | { tokens: string; channel_json: string | null }
-        | undefined;
+      const row = tryOne(sql.exec(`SELECT tokens, channel_json FROM oauth_tokens WHERE id = 1`) as unknown as { one(): { tokens: string; channel_json: string | null } });
       if (!row) return null;
       return { tokens: row.tokens, channel: row.channel_json ? JSON.parse(row.channel_json) : null };
     },
@@ -312,7 +324,7 @@ export function createDb(sql: SqlStorage) {
     },
 
     loadSelectedStream(): StreamInfo | null {
-      const row = sql.exec(`SELECT value FROM settings WHERE key = ?`, "selectedStream").one() as { value: string } | undefined;
+      const row = tryOne(sql.exec(`SELECT value FROM settings WHERE key = ?`, "selectedStream") as unknown as { one(): { value: string } });
       if (!row) return null;
       try {
         return JSON.parse(row.value) as StreamInfo;

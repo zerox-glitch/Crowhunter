@@ -32,10 +32,13 @@ bucket_name = "crow-hunter-logos"
 [vars]
 APP_MODE = "production"
 ALLOW_TEST_EVENTS = "false"
-# GOOGLE_REDIRECT_URI must be added exactly in Google Cloud Console:
-#   https://<worker-domain>/api/auth/callback
+GOOGLE_REDIRECT_URI = "https://crow-hunter.alexstone0495.workers.dev/api/auth/google/callback"
+APP_BASE_URL = "https://crow-hunter.alexstone0495.workers.dev"
+FRONTEND_BASE_URL = "https://crow-hunter.alexstone0495.workers.dev"
+# GOOGLE_REDIRECT_URI must match exactly in Google Cloud Console.
 # Secrets below are set via `wrangler secret put` (never committed):
 #   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, TOKEN_ENCRYPTION_KEY, ADMIN_TOKEN
+# Do not remove GOOGLE_REDIRECT_URI from [vars] — deploys without it wipe the secret.
 
 [observability]
 enabled = true

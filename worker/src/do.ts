@@ -330,6 +330,8 @@ export class CrowHunterDurableObject implements DurableObject {
     const originCheck = checkOrigin();
     if (originCheck) return originCheck;
 
+    try {
+
     const testEventsAllowed = (): boolean => {
       const settings = this.db.getSettings(this.env.APP_MODE === "production" ? "production" : "test");
       if (settings.mode === "production" && this.env.ALLOW_TEST_EVENTS !== "true") return false;
@@ -376,7 +378,8 @@ export class CrowHunterDurableObject implements DurableObject {
 
     // ── Protected routes ────────────────────────────────────────────────
 
-    if (path === "/api/auth/url" && method === "GET") {
+    // Live deployment uses /api/auth/google and /api/auth/google/callback (see fix brief) — support both
+    if ((path === "/api/auth/url" || path === "/api/auth/google") && method === "GET") {
       const guard = requireAdmin();
       if (guard) return guard;
       try {
@@ -386,7 +389,7 @@ export class CrowHunterDurableObject implements DurableObject {
       }
     }
 
-    if (path === "/api/auth/callback" && method === "GET") {
+    if ((path === "/api/auth/callback" || path === "/api/auth/google/callback") && method === "GET") {
       const code = url.searchParams.get("code") ?? "";
       const state = url.searchParams.get("state") ?? "";
       const frontend = this.env.FRONTEND_BASE_URL ?? this.env.APP_BASE_URL ?? "/";
@@ -637,6 +640,15 @@ export class CrowHunterDurableObject implements DurableObject {
 
     // Fallthrough for SPA — let Worker handle static assets
     return new Response(null, { status: 404 });
+    } catch (e) {
+      // Never let a DO SQL “no results” bubble as Worker 1101 — surface as JSON 500 so logs have stack
+      const msg = e instanceof Error ? e.message : String(e);
+      const stack = e instanceof Error ? (e.stack ?? "") : "";
+      try { this.db?.addActivity?.("error", `DO request failed ${path}: ${msg}`); } catch {}
+      // eslint-disable-next-line no-console
+      console.error(`DO fetch ${path} failed:`, msg, stack);
+      return json({ error: `DO error: ${msg}` }, 500);
+    }
   }
 
   // ── WebSocket hibernation handlers ───────────────────────────────────
